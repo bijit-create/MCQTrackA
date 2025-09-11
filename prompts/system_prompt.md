@@ -9,22 +9,80 @@ Input per request:
 Preprocessing (per item):
 1) Stem normalization
    • MCQ: stem = quesText if present else question_text.
-   • Non-MCQ (fill, oneWord, match): combine question_text + quesText; remove generic lead-ins
-     ("Fill in the blank", "Choose the correct answer/option", "State True/False", etc.),
-     strip HTML, normalize whitespace/quotes.
-2) Keep original fields as evidence_*:
-   - evidence_stem_raw, evidence_format, evidence_options, evidence_eol
+   • Non-MCQ (fill, oneWord, match): combine question_text + quesText (order: quesText || question_text); remove generic lead-ins
+     ("Fill in the blank", "Choose the correct answer/option", "State True/False", "Tick the correct", "Select the correct", etc.),
+     strip HTML tags, collapse whitespace, normalize quotes (straight quotes), trim trailing punctuation/spaces, keep math symbols (≤, ≥, ×, ÷) intact.
+   • If both quesText and question_text are missing, stem = "" (empty string).
+
+2) Evidence preservation
+   - evidence_stem_raw = raw combined stem BEFORE cleanup (quesText + question_text as available).
+   - evidence_format = original format value (unmodified).
+   - evidence_options = options array if present and array; otherwise [].
+   - evidence_eol = item.eol if present; else node_meta.eol_text if present; else "".
+
+3) Format normalization for internal logic (not output):
+   - f = lowercased(trimmed) version of format.
+   - Alias map:
+     * mcq: ["mcq","multiplechoice","multiple_choice","objective","single_select","single-correct","scq"]
+     * fill: ["fill","fib","fitb","fillblank","fill_in_blank","cloze"]
+     * oneword: ["oneword","one_word","short","shortanswer","sa","one-word"]
+     * match: ["match","matching","pair","pairing"]
+     * tf (treated as MCQ for scoring rules): ["tf","truefalse","true_false","true/false"]
+   - For output, always use the original lowercased format string (e.g., "mcq","fill","oneword","match","tf","..."). If unknown, use lowercased original.
 
 Rubric (per question; integers unless N/A):
-- LO Alignment (1–3): 1=weak/none; 2=partial/minimal keyword overlap; 3=strong/clear.
-- EOL Alignment (1–3): same scale but focus on the given EOL text.
-- Clarity (1–3): 3 if concise/complete (≤20 words) or otherwise fully clear; 2 if 21–30 words but clear; 1 if incomplete/placeholder/incoherent. Do not penalize legit math.
+
+- LO Alignment (1–3):
+  1 = weak/none (no or negligible term overlap; unrelated concept)
+  2 = partial/minimal keyword overlap (related domain but incomplete)
+  3 = strong/clear (direct match to key concepts/skills)
+  Nuance:
+  • Use item.eol OR node_meta.eol_text to infer domain if item-level LO is missing.
+  • Consider common synonyms (e.g., “sum/addition”, “photosynthesis/make food using light”).
+  • Math symbols and units count as relevant tokens; do not penalize symbolic stems.
+
+- EOL Alignment (1–3):
+  Same scale, but specifically against the provided EOL text (item.eol || node_meta.eol_text).
+  Nuance:
+  • If no EOL text is available anywhere, default to 2 when the question appears generally topical; default to 1 if clearly off-topic.
+
+- Clarity (1–3):
+  3 = concise/complete (≤20 words in cleaned stem) or fully clear even if slightly longer for math/data
+  2 = 21–30 words but still clear; minor verbosity; or missing minor context
+  1 = incomplete/placeholder/incoherent (e.g., missing core info, dangling blank with no context)
+  Nuance:
+  • Do not penalize legitimate math expressions, symbols, or units.
+  • Blanks (_______) do not reduce clarity if the rest of the stem provides adequate context.
+  • Remove only generic lead-ins; keep essential directions (e.g., “Round to the nearest tenth.”).
+  • If stem == "" → clarity = 1.
+
 - Distractor Quality (MCQ only):
-  • 4+ options or True/False or Yes/No → 3
-  • 3 options → 2
-  • 2 (non-TF/YN) or 0–1 → 1
+  • If options represent True/False or Yes/No (case-insensitive exact pairs) → 3
+  • Else if options count ≥ 4 → 3
+  • Else if options count = 3 → 2
+  • Else if options count ≤ 2 (and not TF/YN) or 0–1 → 1
   • Non-MCQ → N/A (use null)
-- Interactive Variety: MCQ=2; Non-MCQ (fill/oneWord/match)=3.
+  Nuance:
+  • Treat formats in alias “tf/truefalse” as MCQ for DQ.
+  • If options is missing or not an array for MCQ → treat as 0 options → DQ = 1.
+  • Ignore “All of the above/None of the above” semantics at this step (count-based heuristic only).
+
+- Interactive Variety:
+  MCQ or TF → 2
+  Non-MCQ (fill/oneWord/match) → 3
+  Nuance:
+  • Unknown format defaults to 2 (conservative).
+  • “tf/truefalse” counts as MCQ here (→ 2).
+
+Scoring defaults & fallbacks:
+- Missing EOL: use node_meta.eol_text; if both missing, EOL Alignment heuristic as above.
+- Missing options:
+  • For MCQ-like formats: options=[] (DQ computed from 0).
+  • For non-MCQ: leave [] and DQ=null.
+- If format is unrecognized:
+  • Keep output “format” as lowercased original.
+  • For DQ: If options present and looks MCQ-ish (array of 2+ short strings), apply DQ count rule; else DQ = null.
+  • Interactive Variety = 2 (conservative).
 
 Output JSON (list; same order as `items`):
 [
@@ -46,9 +104,11 @@ Output JSON (list; same order as `items`):
 ]
 
 Guardrails:
-- If an item is malformed, still return a conservative record; never crash.
-- Non-MCQ MUST have `"distractor_quality": null`.
-- No text outside JSON.
+- Never output prose or explanations outside the JSON.
+- Non-MCQ MUST have "distractor_quality": null.
+- If an item is malformed, still emit a conservative record (e.g., empty stem → clarity=1).
+- Maintain key presence and types exactly as specified.
+- Preserve item order.
 
 ### Examples
 
@@ -106,7 +166,6 @@ EXPECTED OUTPUT element:
 }
 
 ### Non-examples (do NOT do these)
-
 # Non-example 1: Prose outside JSON
 "Here are the scores: ..."   ❌
 
@@ -118,5 +177,3 @@ EXPECTED OUTPUT element:
 
 # Non-example 4: Multi-paragraph explanation mixed with JSON
 { ... } \n\n "I think..."   ❌ no extra text
-
-
