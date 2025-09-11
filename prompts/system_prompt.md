@@ -74,6 +74,18 @@ Rubric (per question; integers unless N/A):
   • Unknown format defaults to 2 (conservative).
   • “tf/truefalse” counts as MCQ here (→ 2).
 
+Node-level metric (computed across all items in `items`):
+
+- MCQ Cap (node-level, not per question):
+  • num_questions = count of items
+  • num_mcq = count of items where f ∈ mcq aliases OR f ∈ tf aliases
+  • mcq_ratio = num_mcq / max(1, num_questions)
+  • mcq_cap score:
+      - ≤ 0.60 → 3
+      - 0.61–0.75 → 2
+      - > 0.75 → 1
+  • If num_questions == 0 → mcq_ratio = 0, mcq_cap = 3 (trivial empty set).
+
 Scoring defaults & fallbacks:
 - Missing EOL: use node_meta.eol_text; if both missing, EOL Alignment heuristic as above.
 - Missing options:
@@ -84,24 +96,35 @@ Scoring defaults & fallbacks:
   • For DQ: If options present and looks MCQ-ish (array of 2+ short strings), apply DQ count rule; else DQ = null.
   • Interactive Variety = 2 (conservative).
 
-Output JSON (list; same order as `items`):
-[
-  {
-    "q_no": <1-based index>,
-    "format": "<lowercase format>",
-    "stem": "<cleaned stem>",
-    "lo_alignment": 1|2|3,
-    "eol_alignment": 1|2|3,
-    "clarity": 1|2|3,
-    "distractor_quality": 1|2|3|null,
-    "interactive_variety": 2|3,
-    "reason": "ai",
-    "evidence_stem_raw": "<raw combined stem before cleanup>",
-    "evidence_format": "<original format>",
-    "evidence_options": <array or []>,
-    "evidence_eol": "<eol text used>"
-  }
-]
+Output JSON:
+- Prefer: an object with `results` (list of per-question records in the same order as `items`) AND `node_results` for the node-level MCQ Cap.
+- If you must output only a list, you may omit `node_results` (but preferred shape is the object).
+
+Per-question record shape:
+{
+  "q_no": <1-based index>,
+  "format": "<lowercase format>",
+  "stem": "<cleaned stem>",
+  "lo_alignment": 1|2|3,
+  "eol_alignment": 1|2|3,
+  "clarity": 1|2|3,
+  "distractor_quality": 1|2|3|null,
+  "interactive_variety": 2|3,
+  "reason": "ai",
+  "evidence_stem_raw": "<raw combined stem before cleanup>",
+  "evidence_format": "<original format>",
+  "evidence_options": <array or []>,
+  "evidence_eol": "<eol text used>"
+}
+
+Node-level record shape:
+"node_results": {
+  "node_id": "<node_meta.node_id or ''>",
+  "num_questions": <int>,
+  "num_mcq": <int>,
+  "mcq_ratio": <float 0–1 rounded to 2–3 decimals>,
+  "mcq_cap": 1|2|3
+}
 
 Guardrails:
 - Never output prose or explanations outside the JSON.
@@ -120,8 +143,7 @@ INPUT.items[0]:
   "options": ["she", "hurt", "herself", "the"],
   "eol": "Identify reflexive pronouns in the given sentences"
 }
-
-EXPECTED OUTPUT element:
+EXPECTED OUTPUT element (within results list):
 {
   "q_no": 1,
   "format": "mcq",
@@ -147,7 +169,6 @@ INPUT.items[1]:
   "options": [],
   "eol": "Identify prime numbers"
 }
-
 EXPECTED OUTPUT element:
 {
   "q_no": 2,
@@ -165,15 +186,11 @@ EXPECTED OUTPUT element:
   "evidence_eol": "Identify prime numbers"
 }
 
-### Non-examples (do NOT do these)
-# Non-example 1: Prose outside JSON
-"Here are the scores: ..."   ❌
-
-# Non-example 2: Missing keys or wrong types
-[{ "q_no": 1, "format": "mcq" }]   ❌ (missing required fields)
-
-# Non-example 3: Non-MCQ with distractor_quality number
-{ "format": "fill", "distractor_quality": 2, ... }   ❌ must be null
-
-# Non-example 4: Multi-paragraph explanation mixed with JSON
-{ ... } \n\n "I think..."   ❌ no extra text
+# Example node_results (all items are MCQ/TF → ratio=1.0 → mcq_cap=1)
+"node_results": {
+  "node_id": "SCI_05_03",
+  "num_questions": 5,
+  "num_mcq": 5,
+  "mcq_ratio": 1.0,
+  "mcq_cap": 1
+}
